@@ -172,6 +172,42 @@ def parse_vol_json(text: str) -> list[dict[str, Any]]:
     return hits
 
 
+def enrich_with_vad(path: Path, hits: list[dict], plugin: str) -> list[dict]:
+    """Adiciona proteção e mapeamento de VAD quando o plugin é vadyarascan."""
+    if "vadyarascan" not in plugin.lower() or not hits:
+        return hits
+    cmd = vol_command()
+    if not cmd:
+        return hits
+    argv = [*cmd, "-q", "-r", "json", "-f", str(path), "windows.vadinfo"]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=180)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return hits
+        vads = json.loads(proc.stdout)
+        vad_index: dict[tuple, dict] = {}
+        for v in vads:
+            pid = v.get("PID")
+            start = v.get("Start")
+            if pid is not None and start is not None:
+                vad_index[(pid, start)] = v
+        for h in hits:
+            pid = h.get("pid")
+            offset = h.get("offset")
+            if pid is None or offset is None:
+                continue
+            for (vpid, vstart), v in vad_index.items():
+                if vpid == pid and vstart <= offset < v.get("End", 0):
+                    h["vad_protection"] = v.get("Protection")
+                    h["vad_tag"] = v.get("Tag")
+                    h["vad_file"] = v.get("File")
+                    h["vad_start"] = vstart
+                    break
+    except Exception as e:
+        print(f"::notice::falha ao enriquecer VAD: {e}", file=sys.stderr)
+    return hits
+
+
 def scan_vol3(path: Path, sources: dict[str, str], *, plugin: str, extra: list[str]) -> list[dict[str, Any]]:
     cmd = vol_command()
     if cmd is None:
@@ -259,6 +295,9 @@ def main(argv: list[str] | None = None) -> int:
         if backend == "raw":
             hits = scan_raw(image, rules, chunk=args.chunk, overlap=args.overlap, timeout=args.timeout)
 
+        if backend == "vol3":
+            hits = enrich_with_vad(image, hits, args.plugin)
+
         sha = sha256_file(image, args.hash_limit) if backend == "raw" else None
         by_rule: dict[tuple[str, Any], list[dict[str, Any]]] = {}
         for h in hits:
@@ -290,6 +329,11 @@ def main(argv: list[str] | None = None) -> int:
                     for h in sorted(group, key=lambda h: h["offset"])
                 ],
             }
+            # Incluir campos VAD se presentes no primeiro hit do grupo
+            first = group[0]
+            for key in ("vad_protection", "vad_tag", "vad_file", "vad_start"):
+                if key in first:
+                    rec[key] = first[key]
             where = f" pid={pid} ({group[0].get('process')})" if pid is not None else ""
             print(
                 f"{rule} [{rec['purpose']}/{rec['scope']}] {image}{where}  @0x{rec['offset']:x}  {len(group)} string(s)"
