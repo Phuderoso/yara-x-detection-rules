@@ -181,7 +181,7 @@ def enrich_with_vad(path: Path, hits: list[dict], plugin: str) -> list[dict]:
         return hits
     argv = [*cmd, "-q", "-r", "json", "-f", str(path), "windows.vadinfo"]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=180)
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=180)  # nosec B603
         if proc.returncode != 0 or not proc.stdout.strip():
             return hits
         vads = json.loads(proc.stdout)
